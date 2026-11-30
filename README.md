@@ -29,6 +29,9 @@ usam o que estiver ali.
 
 | Ajuste | Para que serve |
 | --- | --- |
+| Tipo de áudio | **Música com banda** acha a voz/solo no meio dos instrumentos; **melodia solo** é melhor para assobio, flauta, toque de celular. |
+| Pausas entre frases | (modo banda) quanto mais, mais trechos sem melodia viram `R`. |
+| Compasso / notas antes do 1º compasso | Escrevem `beats` e `pickup` (usados pelo testador) e quebram uma linha por compasso. |
 | Trecho | Recorta a parte da música; ajuda a ficar abaixo de 600 notas. |
 | BPM / nota mais curta | Grade rítmica usada para arredondar as durações. |
 | Sensibilidade | Abaixo desse volume (relativo ao pico) vira pausa. |
@@ -37,13 +40,23 @@ usam o que estiver ali.
 | Separar notas repetidas | Quebra notas iguais seguidas quando o volume re-ataca. |
 | Transpor / manter entre C4 e B6 | Leva tudo para a faixa onde o buzzer soa bem. |
 
+### Como acha a melodia
+
+- **Música com banda:** espectro de cada trecho, soma da energia dos
+  harmônicos de cada nota candidata (a voz costuma ser a fonte harmônica
+  mais forte) e um Viterbi que escolhe o caminho de notas mais contínuo,
+  com estado de pausa. Os harmônicos ímpares evitam erro de oitava.
+- **Melodia solo:** YIN, quadro a quadro.
+
+As notas se **sustentam** pelo tempo inteiro: como o formato não tem
+ligadura, cada nota é ajustada para um valor único (semínima, colcheia
+pontuada…) em vez de virar duas notas iguais, que o buzzer re-atacaria.
+
 ### Limites
 
-O buzzer só toca uma nota por vez, então o conversor procura **a nota
-dominante** em cada instante (algoritmo YIN). Funciona muito bem com
-melodias limpas: assobio, flauta, piano solo, chiptune, toques de celular.
-Em música com banda inteira, o resultado costuma precisar de ajuste: use
-o filtro de melodia, recorte o trecho do refrão e edite as notas na mão.
+O buzzer toca uma nota por vez, então o conversor fica com a melodia
+principal. Em música mixada, confere o resultado ouvindo e corrige as notas
+que escaparem direto na caixa de código.
 
 Se passar de 600 notas, a saída é cortada nas primeiras 600.
 
@@ -54,7 +67,7 @@ index.html      página
 style.css       visual
 src/core.js     análise e formatação (funções puras, testadas)
 src/app.js      interface: leitura do arquivo, piano roll, preview
-test/           testes com node:test
+test/           testes com node:test (inclui uma banda sintética com gabarito)
 ```
 
 ```bash

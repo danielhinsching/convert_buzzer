@@ -368,7 +368,8 @@ function drawRoll(notes, playheadSec) {
       const x0 = x(t), x1 = x(t + n.seconds);
       const active = playheadSec >= t && playheadSec < t + n.seconds;
       g.fillStyle = active ? led : pad;
-      roundRect(g, x0 + 0.5, y(m) + (rowH - pH) / 2, Math.max(2, x1 - x0 - 1), pH, Math.min(3, pH / 2));
+      const pw = Math.max(2, x1 - x0 - 1);
+      roundRect(g, x0 + 0.5, y(m) + (rowH - pH) / 2, pw, pH, Math.min(3, pH / 2, pw / 2));
       g.fill();
     }
     t += n.seconds;
