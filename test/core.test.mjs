@@ -154,3 +154,37 @@ test("notas sustentadas não são picotadas pela quantização", () => {
   const old = quantize([{ start: 0, end: 0.62, midi: 72 }, { start: 1.0, end: 1.25, midi: 74 }], 120, { sustain: false });
   assert.ok(old.some((t) => t.tie));
 });
+
+test("foco na voz: baixo forte na mesma região não rouba a melodia", async () => {
+  const { synthVocalMix, SR: BSR } = await import("./band.mjs");
+  const { analyzeMelody, smoothOctaves } = await import("../src/core.js");
+  const mel = "D4:4 D4:8 E4:8 F4:4 E4:4 D4:4 C4:8 A3:8 C4:2 D4:4 D4:8 E4:8 F4:4 G4:4 E4:2. R:4 A3:4 C4:8 D4:8 E4:4 D4:4 C4:4 A3:4 G3:2";
+  const { left, right, truth } = synthVocalMix(mel, 96, { bassGain: 1 });
+  const mono = left.map((v, i) => (v + right[i]) / 2);
+  const { frames, frameDuration } = await analyzeMelody(mono, BSR, { left, right });
+  const ev = smoothOctaves(framesToEvents(frames, frameDuration, { attackRatio: 3 }));
+  let ok = 0, tot = 0;
+  for (let t = 0; t < truth.at(-1).end; t += 0.01) {
+    const g = truth.find((x) => t >= x.start + 0.04 && t < x.end - 0.04);
+    if (!g) continue;
+    tot++;
+    const e = ev.find((x) => t >= x.start && t < x.end);
+    if (e && e.midi === g.midi) ok++;
+  }
+  assert.ok(ok / tot > 0.9, `acerto ${((100 * ok) / tot).toFixed(1)}%`);
+});
+
+test("smoothOctaves tira o vai e vem de oitava e preserva arpejo", async () => {
+  const { smoothOctaves, nameToMidi: n2m, midiToName: m2n } = await import("../src/core.js");
+  const ev = (s) => s.split(" ").map((x, i) => ({ start: i, end: i + 1, midi: n2m(x) }));
+  const names = (e) => e.map((x) => m2n(x.midi)).join(" ");
+  assert.equal(names(smoothOctaves(ev("D5 D4 D5 D4 D5"))), "D5 D5 D5 D5 D5");
+  assert.equal(names(smoothOctaves(ev("C4 E4 G4 C5 E5 G5 C5 G4 E4 C4"))), "C4 E4 G4 C5 E5 G5 C5 G4 E4 C4");
+});
+
+test("fitRange move a melodia inteira em vez de dobrar nota por nota", () => {
+  // voz em torno de A3–F4: dobrar nota a nota criaria saltos (A3->A4 ao lado de D4)
+  const ev = ["A3", "D4", "E4", "F4", "D4", "A3"].map((x, i) => ({ start: i, end: i + 1, midi: nameToMidi(x) }));
+  const out = fitRange(ev, { low: nameToMidi("C4"), high: nameToMidi("B6") });
+  assert.deepEqual(out.map((e) => midiToName(e.midi)), ["A4", "D5", "E5", "F5", "D5", "A4"]);
+});

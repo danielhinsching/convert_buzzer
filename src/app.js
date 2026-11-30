@@ -1,5 +1,5 @@
 import {
-  MAX_NOTES, analyzePitch, analyzeMelody, estimateBpm, refineBpm, framesToEvents, fitRange, quantize,
+  MAX_NOTES, analyzePitch, analyzeMelody, smoothOctaves, estimateBpm, refineBpm, framesToEvents, fitRange, quantize,
   buildSongModule, parseSongModule, parseNotes, slugify, nameToMidi, freqToMidi,
 } from "./core.js";
 
@@ -116,9 +116,11 @@ function analysisKey() {
     el.mode.value, el.mode.value === "band" ? el.voicing.value : ""].join("|");
 }
 
-async function renderMono(audio, start, end, filter) {
+/** Renderiza o trecho reamostrado e filtrado. Devolve { mono, left, right }. */
+async function renderAudio(audio, start, end, filter) {
   const dur = Math.max(0.1, end - start);
-  const ctx = new OfflineAudioContext(1, Math.ceil(dur * ANALYSIS_RATE), ANALYSIS_RATE);
+  const channels = Math.min(2, audio.numberOfChannels);
+  const ctx = new OfflineAudioContext(channels, Math.ceil(dur * ANALYSIS_RATE), ANALYSIS_RATE);
   const src = ctx.createBufferSource();
   src.buffer = audio;
   let node = src;
@@ -132,7 +134,11 @@ async function renderMono(audio, start, end, filter) {
   node.connect(ctx.destination);
   src.start(0, start, dur);
   const out = await ctx.startRendering();
-  return out.getChannelData(0);
+  if (channels === 1) return { mono: out.getChannelData(0), left: null, right: null };
+  const left = out.getChannelData(0), right = out.getChannelData(1);
+  const mono = new Float32Array(left.length);
+  for (let i = 0; i < mono.length; i++) mono[i] = (left[i] + right[i]) / 2;
+  return { mono, left, right };
 }
 
 async function convert() {
@@ -151,11 +157,16 @@ async function convert() {
   const key = analysisKey();
   if (!state.analysis || state.analysis.key !== key) {
     setStatus("Procurando a melodia… 0%");
-    const samples = await renderMono(state.audio, start, end, el.filter.checked);
+    const rendered = await renderAudio(state.audio, start, end, el.filter.checked);
     if (run !== state.runId) return;
     const analyze = el.mode.value === "band" ? analyzeMelody : analyzePitch;
-    const opts = { gateDb: parseFloat(el.gate.value), voicing: parseFloat(el.voicing.value) };
-    const res = await analyze(samples, ANALYSIS_RATE, opts, (p) => {
+    const opts = {
+      gateDb: parseFloat(el.gate.value),
+      voicing: parseFloat(el.voicing.value),
+      left: rendered.left,
+      right: rendered.right,
+    };
+    const res = await analyze(rendered.mono, ANALYSIS_RATE, opts, (p) => {
       if (run === state.runId) setStatus(`Procurando a melodia… ${Math.round(p * 100)}%`);
     });
     if (run !== state.runId) return;
@@ -170,6 +181,7 @@ async function convert() {
     // não podem quebrar uma nota sustentada
     attackRatio: el.mode.value === "band" ? 3 : 2,
   });
+  if (el.mode.value === "band") events = smoothOctaves(events);
   events = fitRange(events, {
     transpose: parseInt(el.transpose.value, 10),
     low: el.fold.checked ? FOLD_LOW : null,

@@ -68,7 +68,7 @@
         <legend>Melodia</legend>
         <label>Tipo de áudio
           <select id="mode">
-            <option value="band" selected>Música com banda (voz + instrumentos)</option>
+            <option value="band" selected>Música com voz (foca no cantor)</option>
             <option value="solo">Melodia solo (assobio, flauta, toque)</option>
           </select>
         </label>
@@ -81,7 +81,7 @@
         <label><span>Ignorar notas menores que <output id="minNoteOut">60 ms</output></span>
           <input type="range" id="minNote" min="20" max="200" step="10" value="60" />
         </label>
-        <label class="check"><input type="checkbox" id="filter" checked /> Focar na voz/melodia (corta grave e chiado)</label>
+        <label class="check"><input type="checkbox" id="filter" checked /> Cortar grave e chiado antes de analisar</label>
         <label class="check"><input type="checkbox" id="repeats" checked /> Separar notas repetidas</label>
       </fieldset>
 

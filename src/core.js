@@ -212,9 +212,17 @@ export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) 
   const frameSize = opts.frameSize ?? 2048;
   const hop = opts.hop ?? 256;
   const gateDb = opts.gateDb ?? -35;
-  const minMidi = opts.minMidi ?? 43;   // G2
+  const vocalDefault = opts.vocal ?? true;
+  const minMidi = opts.minMidi ?? (vocalDefault ? 48 : 43); // voz: C3; geral: G2
   const maxMidi = opts.maxMidi ?? 88;   // E6
-  const harmonics = opts.harmonics ?? 10;
+  // foco na voz: só soma harmônicos na faixa onde a voz tem presença
+  // (o baixo mora abaixo disso) e dá peso parecido a todos eles (formantes)
+  const vocal = opts.vocal ?? true;
+  const bandLo = vocal ? 200 : 0, bandHi = vocal ? 3500 : Infinity;
+  const harmonics = opts.harmonics ?? (vocal ? 16 : 10);
+  // estéreo: a voz quase sempre está no centro; o que está só de um lado pesa menos
+  const left = opts.left, right = opts.right;
+  const stereo = !!(left && right && left.length === samples.length);
   const voicing = opts.voicing ?? 0.3;  // fração da saliência típica para contar como melodia
   const jumpCost = opts.jumpCost ?? 1.2;
   const restCost = opts.restCost ?? 0.8;
@@ -238,7 +246,8 @@ export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) 
       if (f > sampleRate * 0.45) break;
       const lo = Math.max(1, Math.floor((f * Math.pow(2, -40 / 1200)) / binHz));
       const hi = Math.min(nyq - 1, Math.ceil((f * Math.pow(2, 40 / 1200)) / binHz));
-      list.push({ lo, hi, w: Math.pow(0.8, h - 1) });
+      const inBand = f >= bandLo && f <= bandHi;
+      list.push({ lo, hi, w: inBand ? (vocal ? Math.pow(0.95, h - 1) : Math.pow(0.8, h - 1)) : 0 });
     }
     ranges.push(list);
   }
@@ -247,6 +256,7 @@ export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) 
   const sal = new Float32Array(nFrames * K);
   const best = new Float32Array(nFrames);
   const re = new Float64Array(frameSize), im = new Float64Array(frameSize);
+  const re2 = stereo ? new Float64Array(frameSize) : null, im2 = stereo ? new Float64Array(frameSize) : null;
   const mag = new Float32Array(nyq);
   const peaks = new Float32Array(nyq);
 
@@ -255,9 +265,25 @@ export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) 
     const frame = samples.subarray(start, start + frameSize);
     levels[t] = rms(frame);
 
-    for (let i = 0; i < frameSize; i++) { re[i] = frame[i] * win[i]; im[i] = 0; }
-    fft(re, im);
-    for (let i = 0; i < nyq; i++) mag[i] = Math.sqrt(Math.hypot(re[i], im[i])); // compressão
+    if (stereo) {
+      for (let i = 0; i < frameSize; i++) {
+        re[i] = left[start + i] * win[i]; im[i] = 0;
+        re2[i] = right[start + i] * win[i]; im2[i] = 0;
+      }
+      fft(re, im);
+      fft(re2, im2);
+      for (let i = 0; i < nyq; i++) {
+        const a = Math.hypot(re[i], im[i]), b = Math.hypot(re2[i], im2[i]);
+        const diff = Math.hypot(re[i] - re2[i], im[i] - im2[i]);
+        const center = a + b > 0 ? Math.max(0, 1 - diff / (a + b)) : 0;
+        const mid = Math.hypot(re[i] + re2[i], im[i] + im2[i]) / 2;
+        mag[i] = Math.sqrt(mid * center * center);
+      }
+    } else {
+      for (let i = 0; i < frameSize; i++) { re[i] = frame[i] * win[i]; im[i] = 0; }
+      fft(re, im);
+      for (let i = 0; i < nyq; i++) mag[i] = Math.sqrt(Math.hypot(re[i], im[i])); // compressão
+    }
 
     // só picos espectrais contam (ruído de bateria é "espalhado", sem picos claros)
     let mx = 0;
@@ -269,17 +295,21 @@ export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) 
 
     let bestS = 0;
     for (let k = 0; k < K; k++) {
-      let s = 0, odd = 0, even = 0;
+      let s = 0, odd = 0, even = 0, present = 0, inBand = 0;
       const rk = ranges[k];
       for (let h = 0; h < rk.length; h++) {
         const r = rk[h];
         let m = 0;
         for (let b = r.lo; b <= r.hi; b++) if (peaks[b] > m) m = peaks[b];
+        if (r.w > 0) inBand++;
         if (m > floor) {
           s += r.w * m;
-          if (h < 6) { if (h % 2 === 0) odd += m; else even += m; }
+          if (r.w > 0) present++;
+          if (h < 6 && r.w > 0) { if (h % 2 === 0) odd += m; else even += m; }
         }
       }
+      // voz tem harmônicos até o agudo; baixo e bumbo se apagam cedo
+      if (vocal && inBand > 0) s *= present / inBand;
       // uma oitava abaixo da nota real só "acerta" os harmônicos pares;
       // se os ímpares estão fracos, provavelmente é erro de oitava
       if (even > 0) s *= Math.min(1, odd / (0.7 * even));
@@ -508,10 +538,64 @@ export function framesToEvents(frames, frameDuration, opts = {}) {
     }));
 }
 
-/** Transpõe e "dobra" oitavas para caber na faixa onde o buzzer soa bem. */
+/**
+ * Corrige notas que pulam uma oitava sozinhas (D5 D4 D5…): nenhuma voz faz
+ * isso a cada colcheia; é o detector confundindo a nota com a oitava dela.
+ * Programação dinâmica: cada nota pode subir/descer 12 semitons com um custo
+ * pequeno; saltos grandes entre vizinhas custam caro.
+ */
+export function smoothOctaves(events, { shiftCost = 2, leapFree = 7 } = {}) {
+  if (events.length < 3) return events;
+  const shifts = [-12, 0, 12];
+  const n = events.length;
+  const cost = shifts.map((sh) => (sh ? shiftCost : 0));
+  const back = [];
+  for (let i = 1; i < n; i++) {
+    const row = [], next = [];
+    for (let a = 0; a < 3; a++) {
+      let best = Infinity, arg = 1;
+      for (let b = 0; b < 3; b++) {
+        const leap = Math.abs(events[i].midi + shifts[a] - (events[i - 1].midi + shifts[b]));
+        const c = cost[b] + Math.max(0, leap - leapFree);
+        if (c < best) { best = c; arg = b; }
+      }
+      next.push(best + (shifts[a] ? shiftCost : 0));
+      row.push(arg);
+    }
+    back.push(row);
+    for (let a = 0; a < 3; a++) cost[a] = next[a];
+  }
+  let a = cost.indexOf(Math.min(...cost));
+  const out = new Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    out[i] = { ...events[i], midi: events[i].midi + shifts[a] };
+    if (i > 0) a = back[i - 1][a];
+  }
+  return out;
+}
+
+/**
+ * Leva a melodia para a faixa onde o buzzer soa bem.
+ * Primeiro move a melodia INTEIRA em oitavas (mantém o desenho dela);
+ * só as notas que ainda ficarem de fora são dobradas uma a uma.
+ */
 export function fitRange(events, { transpose = 0, low = null, high = null } = {}) {
-  return events.map((e) => {
-    let m = e.midi + transpose;
+  let evs = events.map((e) => ({ ...e, midi: e.midi + transpose }));
+  if (low !== null && high !== null && evs.length) {
+    let bestShift = 0, bestScore = -Infinity;
+    for (let sh = -48; sh <= 48; sh += 12) {
+      let inside = 0;
+      for (const e of evs) {
+        const d = e.end - e.start; // ponderado pela duração
+        if (e.midi + sh >= low && e.midi + sh <= high) inside += d;
+      }
+      const score = inside - 1e-6 * Math.abs(sh);
+      if (score > bestScore) { bestScore = score; bestShift = sh; }
+    }
+    evs = evs.map((e) => ({ ...e, midi: e.midi + bestShift }));
+  }
+  return evs.map((e) => {
+    let m = e.midi;
     if (low !== null) while (m < low) m += 12;
     if (high !== null) while (m > high) m -= 12;
     return { ...e, midi: m };

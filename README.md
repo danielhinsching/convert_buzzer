@@ -29,7 +29,7 @@ usam o que estiver ali.
 
 | Ajuste | Para que serve |
 | --- | --- |
-| Tipo de áudio | **Música com banda** acha a voz/solo no meio dos instrumentos; **melodia solo** é melhor para assobio, flauta, toque de celular. |
+| Tipo de áudio | **Música com voz** acha o cantor no meio dos instrumentos; **melodia solo** é melhor para assobio, flauta, toque de celular. |
 | Pausas entre frases | (modo banda) quanto mais, mais trechos sem melodia viram `R`. |
 | Compasso / notas antes do 1º compasso | Escrevem `beats` e `pickup` (usados pelo testador) e quebram uma linha por compasso. |
 | Trecho | Recorta a parte da música; ajuda a ficar abaixo de 600 notas. |
@@ -42,10 +42,18 @@ usam o que estiver ali.
 
 ### Como acha a melodia
 
-- **Música com banda:** espectro de cada trecho, soma da energia dos
-  harmônicos de cada nota candidata (a voz costuma ser a fonte harmônica
-  mais forte) e um Viterbi que escolhe o caminho de notas mais contínuo,
-  com estado de pausa. Os harmônicos ímpares evitam erro de oitava.
+- **Música com voz:** espectro de cada trecho e, para cada nota candidata,
+  a soma da energia dos seus harmônicos. Para focar no cantor:
+  - só conta o que está **no centro do estéreo** (onde a voz fica; violões e
+    teclados costumam estar abertos);
+  - só conta harmônicos entre 200 Hz e 3,5 kHz e favorece notas com
+    harmônicos até o agudo (a voz tem; baixo e bumbo não);
+  - ignora notas abaixo de C3.
+
+  Depois, um Viterbi escolhe o caminho de notas mais contínuo (com pausa),
+  e uma passada final desfaz saltos de oitava isolados (D5 D4 D5…).
+- **Faixa do buzzer:** a melodia inteira é movida em oitavas para caber
+  entre C4 e B6; só notas que ainda escapem são dobradas uma a uma.
 - **Melodia solo:** YIN, quadro a quadro.
 
 As notas se **sustentam** pelo tempo inteiro: como o formato não tem
