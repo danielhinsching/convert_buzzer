@@ -820,6 +820,9 @@ export function quantize(events, bpm, { grid = 2, trimLeadingSilence = true, sus
     });
     cursor = p.end;
   }
+  // onde (em segundos do trecho analisado) a primeira nota/pausa começa,
+  // para tocar o preview junto com o original
+  tokens.startSec = placed.length ? anchor + (trimLeadingSilence ? placed[0].start : 0) * unitSec : 0;
   return tokens;
 }
 

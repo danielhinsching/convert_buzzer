@@ -20,7 +20,7 @@ const el = {
   transpose: $("transpose"), transposeOut: $("transposeOut"), fold: $("fold"),
   title: $("title"), artist: $("artist"), emoji: $("emoji"), songId: $("songId"), idLabel: $("idLabel"),
   status: $("status"), roll: $("roll"), count: $("count"), duration: $("duration"), range: $("range"),
-  play: $("play"), copy: $("copy"), download: $("download"),
+  play: $("play"), playBoth: $("playBoth"), copy: $("copy"), download: $("download"),
   output: $("output"), parseErrors: $("parseErrors"),
 };
 
@@ -30,6 +30,7 @@ const state = {
   idTouched: false,
   playing: null,      // { ctx, start, notes, raf }
   runId: 0,
+  originAt: null,     // segundo do arquivo onde a 1ª nota gerada começa
 };
 
 let audioCtx = null;
@@ -213,6 +214,7 @@ async function convert() {
     msg = `Pronto: ${tokens.length} notas a ${bpm} BPM.`;
   }
 
+  state.originAt = start + (tokens.startSec ?? 0);
   el.output.value = buildSongModule({
     title: el.title.value.trim(),
     artist: el.artist.value.trim(),
@@ -279,6 +281,7 @@ function refreshFromText() {
   const n = song.notes.length;
   const hasNotes = n > 0;
   el.play.disabled = el.copy.disabled = el.download.disabled = !hasNotes;
+  el.playBoth.disabled = !hasNotes || !state.audio || state.originAt === null;
 
   el.count.textContent = `${n} ${n === 1 ? "nota" : "notas"} de ${MAX_NOTES}`;
   el.count.classList.toggle("over", n > MAX_NOTES);
@@ -424,9 +427,10 @@ window.addEventListener("resize", () => {
 
 // ---------- preview com onda quadrada ----------
 
-el.play.addEventListener("click", () => (state.playing ? stopPreview() : playPreview()));
+el.play.addEventListener("click", () => (state.playing ? stopPreview() : playPreview(false)));
+el.playBoth.addEventListener("click", () => (state.playing ? stopPreview() : playPreview(true)));
 
-function playPreview() {
+function playPreview(withOriginal) {
   const song = currentSong();
   if (!song.notes.length) return;
   const ctx = getCtx();
@@ -452,10 +456,22 @@ function playPreview() {
     t += n.seconds;
   }
   const total = t - t0;
+  if (withOriginal && state.audio && state.originAt !== null) {
+    // original um pouco mais baixo, começando exatamente na 1ª nota gerada
+    const src = ctx.createBufferSource();
+    src.buffer = state.audio;
+    const g = ctx.createGain();
+    g.gain.value = 0.6;
+    src.connect(g);
+    g.connect(ctx.destination);
+    src.start(t0, Math.max(0, state.originAt), total);
+    oscs.push(src);
+    oscs.push({ stop() { g.disconnect(); } });
+  }
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const p = { ctx, master, oscs, raf: 0 };
   state.playing = p;
-  el.play.textContent = "Parar";
+  el.play.textContent = el.playBoth.textContent = "Parar";
 
   const tick = () => {
     if (state.playing !== p) return;
@@ -475,6 +491,7 @@ function stopPreview() {
   for (const o of p.oscs) { try { o.stop(); } catch {} }
   p.master.disconnect();
   el.play.textContent = "Tocar como buzzer";
+  el.playBoth.textContent = "Tocar junto com o original";
   refreshFromText();
 }
 

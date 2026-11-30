@@ -19,7 +19,9 @@ GitHub Pages ou na Vercel sem build.
 1. Solta o MP4 na página (também aceita MOV, MP3, WAV, OGG, WEBM).
 2. Escolhe o trecho. Por padrão pega o primeiro minuto.
 3. Confere o BPM (é detectado sozinho, mas dá pra fixar).
-4. Clica em **Tocar como buzzer** para ouvir com onda quadrada, do jeito que o ESP vai tocar.
+4. Clica em **Tocar como buzzer** para ouvir com onda quadrada, do jeito que o ESP vai tocar,
+   ou em **Tocar junto com o original** para ouvir o buzzer por cima da música e achar
+   na hora qualquer nota ou troca fora do lugar.
 5. **Copiar código** ou **Baixar .js** e salvar em `songs/<id>.js`.
 
 O código na caixa de texto pode ser editado; o preview e o desenho das notas
