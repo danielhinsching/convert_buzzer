@@ -1,5 +1,5 @@
 import {
-  MAX_NOTES, analyzePitch, analyzeMelody, smoothOctaves, estimateBpm, refineBpm, framesToEvents, fitRange, quantize,
+  MAX_NOTES, analyzePitch, analyzeMelody, smoothOctaves, estimateTempo, framesToEvents, fitRange, quantize,
   buildSongModule, parseSongModule, parseNotes, slugify, nameToMidi, freqToMidi,
 } from "./core.js";
 
@@ -159,12 +159,15 @@ async function convert() {
     setStatus("Procurando a melodia… 0%");
     const rendered = await renderAudio(state.audio, start, end, el.filter.checked);
     if (run !== state.runId) return;
-    const analyze = el.mode.value === "band" ? analyzeMelody : analyzePitch;
+    const mode = el.mode.value;
+    const analyze = mode === "solo" ? analyzePitch : analyzeMelody;
     const opts = {
       gateDb: parseFloat(el.gate.value),
       voicing: parseFloat(el.voicing.value),
-      left: rendered.left,
-      right: rendered.right,
+      // voz: centro do estéreo + faixa da voz; instrumento: espectro inteiro
+      vocal: mode === "band",
+      left: mode === "band" ? rendered.left : null,
+      right: mode === "band" ? rendered.right : null,
     };
     const res = await analyze(rendered.mono, ANALYSIS_RATE, opts, (p) => {
       if (run === state.runId) setStatus(`Procurando a melodia… ${Math.round(p * 100)}%`);
@@ -179,9 +182,9 @@ async function convert() {
     splitRepeats: el.repeats.checked,
     // no modo banda o limiar é maior: vibrato e vazamento da bateria
     // não podem quebrar uma nota sustentada
-    attackRatio: el.mode.value === "band" ? 3 : 2,
+    attackRatio: el.mode.value === "solo" ? 2 : 3,
   });
-  if (el.mode.value === "band") events = smoothOctaves(events);
+  if (el.mode.value !== "solo") events = smoothOctaves(events);
   events = fitRange(events, {
     transpose: parseInt(el.transpose.value, 10),
     low: el.fold.checked ? FOLD_LOW : null,
@@ -190,7 +193,7 @@ async function convert() {
 
   if (el.bpmAuto.checked) {
     const { frames: f, frameDuration: fd } = state.analysis;
-    el.bpm.value = refineBpm(events, estimateBpm(f, fd));
+    el.bpm.value = estimateTempo(f, fd, events);
   }
   const bpm = clamp(parseFloat(el.bpm.value) || 120, 30, 300);
   let tokens = quantize(events, bpm, { grid: parseInt(el.grid.value, 10) });
@@ -245,7 +248,7 @@ el.voicing.addEventListener("input", () => {
   const v = parseFloat(el.voicing.value);
   el.voicingOut.textContent = v < 0.25 ? "nenhuma" : v < 0.4 ? "poucas" : v < 0.5 ? "algumas" : "muitas";
 });
-const syncMode = () => (el.voicingRow.hidden = el.mode.value !== "band");
+const syncMode = () => (el.voicingRow.hidden = el.mode.value === "solo");
 el.mode.addEventListener("change", syncMode);
 syncMode();
 el.minNote.addEventListener("input", () => (el.minNoteOut.textContent = `${el.minNote.value} ms`));

@@ -188,3 +188,17 @@ test("fitRange move a melodia inteira em vez de dobrar nota por nota", () => {
   const out = fitRange(ev, { low: nameToMidi("C4"), high: nameToMidi("B6") });
   assert.deepEqual(out.map((e) => midiToName(e.midi)), ["A4", "D5", "E5", "F5", "D5", "A4"]);
 });
+
+test("andamento pela repetição da frase (não cai na metade nem em encaixe por acaso)", async () => {
+  const { synthBand, SR: BSR } = await import("./band.mjs");
+  const { analyzeMelody, estimateTempo, phrasePeriod } = await import("../src/core.js");
+  // frase de 4 compassos (16 tempos), tocada duas vezes, a 138 BPM
+  const phrase = "E5:4 F5:8 E5:8 D5:4. C5:8 E5:8 C5:8 F5:8 E5:8 D5:2 D5:8 C5:8 D5:8 C5:8 E5:2 E5:8 F5:8 E5:8 D5:8 C5:2";
+  const { audio } = synthBand(`${phrase} ${phrase}`, 138, { accomp: 0.6 });
+  const { frames, frameDuration } = await analyzeMelody(audio, BSR, { vocal: false });
+  const ev = framesToEvents(frames, frameDuration, { attackRatio: 3 });
+  const rep = phrasePeriod(frames, frameDuration);
+  assert.ok(rep && Math.abs(rep.period - (16 * 60) / 138) < 0.15, JSON.stringify(rep));
+  const bpm = estimateTempo(frames, frameDuration, ev);
+  assert.ok(Math.abs(bpm - 138) <= 2, `estimou ${bpm}`);
+});

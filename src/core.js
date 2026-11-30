@@ -225,6 +225,7 @@ export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) 
   const stereo = !!(left && right && left.length === samples.length);
   const voicing = opts.voicing ?? 0.3;  // fração da saliência típica para contar como melodia
   const jumpCost = opts.jumpCost ?? 1.2;
+  const topBias = opts.topBias ?? 0.03; // por semitom acima do mínimo
   const restCost = opts.restCost ?? 0.8;
 
   const nFrames = Math.max(0, Math.floor((samples.length - frameSize) / hop) + 1);
@@ -319,6 +320,8 @@ export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) 
       for (let b = f1.lo; b <= f1.hi; b++) if (peaks[b] > floor) has = 1;
       if (!has && f2) for (let b = f2.lo; b <= f2.hi; b++) if (peaks[b] > floor) has = 0.5;
       s *= has;
+      // a melodia costuma ser a voz mais aguda; acompanhamento fica embaixo
+      s *= 1 + topBias * k;
       sal[t * K + k] = s;
       if (s > bestS) bestS = s;
     }
@@ -431,7 +434,12 @@ export function estimateBpm(frames, frameDuration, { min = 70, max = 180 } = {})
  * Ajusta o BPM fino: testa andamentos perto do estimado e fica com o que
  * faz os inícios das notas caírem mais perto da grade de semicolcheias.
  */
-export function refineBpm(events, bpm, { spread = 8 } = {}) {
+export function refineBpm(events, bpm, { spread = 8, min = 85, max = 170 } = {}) {
+  // 69 e 138 BPM escrevem a mesma música (semicolcheias vs. colcheias);
+  // fica com a versão na faixa comum de andamento, que é mais fácil de ler e editar
+  while (bpm < min) bpm *= 2;
+  while (bpm > max) bpm /= 2;
+  bpm = Math.round(bpm);
   if (events.length < 6) return bpm;
   let best = bpm, bestErr = Infinity;
   for (let b = Math.max(30, bpm - spread); b <= bpm + spread; b++) {
@@ -446,6 +454,101 @@ export function refineBpm(events, bpm, { spread = 8 } = {}) {
     // desempate leve em favor do estimado
     err = err / events.length + 0.0005 * Math.abs(b - bpm);
     if (err < bestErr) { bestErr = err; best = b; }
+  }
+  return best;
+}
+
+/** Erro médio (0..0,25) dos inícios de nota em relação a uma grade de passo `step`, na melhor fase. */
+function gridError(events, step) {
+  let best = Infinity;
+  for (let i = 0; i < 24; i++) {
+    const ph = (i / 24) * step;
+    let err = 0, wsum = 0;
+    for (const e of events) {
+      const pos = (e.start - ph) / step;
+      const d = pos - Math.round(pos);
+      const w = Math.min(4, (e.end - e.start) / step);
+      err += d * d * w;
+      wsum += w;
+    }
+    if (wsum > 0) best = Math.min(best, err / wsum);
+  }
+  return best;
+}
+
+/**
+ * Acha quanto tempo dura a frase que se repete (em segundos), comparando a
+ * linha de notas com ela mesma deslocada. Devolve { period, score } ou null.
+ */
+export function phrasePeriod(frames, frameDuration, { minSec = 2, maxSec = 14 } = {}) {
+  const p = frames.map((f) => (f.midi === null ? -1 : f.midi % 12));
+  const minLag = Math.round(minSec / frameDuration);
+  // precisa de pelo menos ~3 s sobrepostos para comparar
+  const maxLag = Math.min(Math.round(maxSec / frameDuration), p.length - Math.round(3 / frameDuration));
+  const scores = [];
+  for (let lag = minLag; lag <= maxLag; lag++) {
+    let match = 0, both = 0;
+    for (let t = 0; t + lag < p.length; t++) {
+      if (p[t] < 0 || p[t + lag] < 0) continue;
+      both++;
+      if (p[t] === p[t + lag]) match++;
+    }
+    scores.push(both > 2 / frameDuration ? match / both : 0);
+  }
+  if (!scores.length) return null;
+  const max = Math.max(...scores);
+  const sorted = [...scores].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  // só vale repetição nítida: pico alto e bem acima do resto
+  if (max < 0.6 || max - median < 0.25) return null;
+  // primeiro pico perto do máximo (o dobro da frase também repete)
+  for (let i = 1; i < scores.length - 1; i++) {
+    if (scores[i] >= 0.9 * max && scores[i] >= scores[i - 1] && scores[i] >= scores[i + 1]) {
+      // refina com interpolação parabólica
+      const a = scores[i - 1], b = scores[i], c = scores[i + 1];
+      const den = a + c - 2 * b;
+      const off = den !== 0 ? (a - c) / (2 * den) : 0;
+      return { period: (minLag + i + off) * frameDuration, score: b };
+    }
+  }
+  return null;
+}
+
+/**
+ * Andamento final. Usa a repetição das frases (a frase tem um número redondo
+ * de tempos: 8, 12, 16, 24, 32) e o encaixe dos ataques na grade para decidir.
+ * Sem repetição clara, varre 85–170 BPM pelo encaixe na grade.
+ */
+export function estimateTempo(frames, frameDuration, events, { min = 85, max = 170 } = {}) {
+  if (events.length < 6) return refineBpm(events, estimateBpm(frames, frameDuration));
+  const fit = (b) => gridError(events, 60 / b / 2); // grade de colcheia
+  const fine = (b) => {
+    let best = b, be = Infinity;
+    for (let d = -2; d <= 2; d += 0.5) {
+      const e = fit(b + d) + 0.002 * Math.abs(d);
+      if (e < be) { be = e; best = b + d; }
+    }
+    return { bpm: best, err: be };
+  };
+
+  const rep = phrasePeriod(frames, frameDuration);
+  if (rep) {
+    // frase de 16 tempos (4 compassos de 4/4) é a mais comum
+    const prior = { 16: 1, 8: 1.15, 32: 1.15, 12: 1.35, 24: 1.35, 48: 1.5, 64: 1.5, 4: 1.6, 6: 1.6 };
+    let best = null;
+    for (const [beats, w] of Object.entries(prior)) {
+      const b = (Number(beats) * 60) / rep.period;
+      if (b < min || b > max) continue;
+      const r = fine(b);
+      const score = r.err * w;
+      if (!best || score < best.score) best = { bpm: r.bpm, score };
+    }
+    if (best) return Math.round(best.bpm);
+  }
+  let best = min, be = Infinity;
+  for (let b = min; b <= max; b++) {
+    const e = fit(b);
+    if (e < be) { be = e; best = b; }
   }
   return best;
 }
@@ -484,20 +587,24 @@ export function framesToEvents(frames, frameDuration, opts = {}) {
   // 1) corridas de frames iguais
   let runs = [];
   let cur = null;
-  let localMin = Infinity;
+  // re-ataque = o volume da nota CAI (vale) e depois volta a subir.
+  // Comparar com o mínimo desde o começo da nota (o próprio ataque) quebrava
+  // notas sustentadas que só cresciam um pouco (fole da sanfona, voz).
+  let peak = 0, dip = Infinity;
   for (let i = 0; i < midis.length; i++) {
     const m = midis[i];
     const level = frames[i].onset ?? frames[i].rms;
     const reattack =
       splitRepeats && cur && m !== null && m === cur.midi &&
-      i - cur.startFrame >= 2 && level > localMin * attackRatio;
+      i - cur.startFrame >= 2 && dip < peak * 0.6 && level > dip * attackRatio;
     if (!cur || m !== cur.midi || reattack) {
       if (cur) runs.push(cur);
       cur = { midi: m, startFrame: i, endFrame: i + 1, reattack: !!reattack };
-      localMin = level;
+      peak = level;
+      dip = level;
     } else {
       cur.endFrame = i + 1;
-      localMin = Math.min(localMin, level);
+      if (level > peak) { peak = level; dip = level; } else dip = Math.min(dip, level);
     }
   }
   if (cur) runs.push(cur);
@@ -642,6 +749,12 @@ const SINGLE_UNITS = DURATIONS.map((d) => d.units); // decrescente
  * aceita atrasar a próxima nota em até um passo da grade.
  */
 function sustainNotes(placed, grid) {
+  // legato: uma folga de até um passo da grade entre duas notas é imprecisão
+  // da medição, não pausa; a nota anterior segue soando até a próxima
+  for (let i = 0; i + 1 < placed.length; i++) {
+    const gap = placed[i + 1].start - placed[i].end;
+    if (gap > 0 && gap <= grid) placed[i].end = placed[i + 1].start;
+  }
   for (let i = 0; i < placed.length; i++) {
     const p = placed[i];
     const len = p.end - p.start;
@@ -652,8 +765,12 @@ function sustainNotes(placed, grid) {
     const room = next ? next.start - p.end : Infinity;
     const grow = up - len, shrink = len - down;
 
+    const canDelayNext = next && grow <= grid && next.end - (p.start + up) >= grid;
     if (grow <= room && grow <= shrink) {
       p.end = p.start + up;                       // ocupa parte da pausa seguinte
+    } else if (canDelayNext && grow <= shrink) {
+      p.end = p.start + up;                       // segura a nota e atrasa um pouco a próxima
+      next.start = p.end;
     } else if (shrink <= Math.max(grid, len / 4)) {
       p.end = p.start + down;                     // sobra vira uma pausa curta
     } else if (grow <= room) {

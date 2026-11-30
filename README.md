@@ -29,7 +29,7 @@ usam o que estiver ali.
 
 | Ajuste | Para que serve |
 | --- | --- |
-| Tipo de áudio | **Música com voz** acha o cantor no meio dos instrumentos; **melodia solo** é melhor para assobio, flauta, toque de celular. |
+| Tipo de áudio | **Música com voz** acha o cantor no meio dos instrumentos; **solo de instrumento** (sanfona, teclado, guitarra) usa o espectro inteiro; **melodia solo** é melhor para assobio, flauta, toque de celular. |
 | Pausas entre frases | (modo banda) quanto mais, mais trechos sem melodia viram `R`. |
 | Compasso / notas antes do 1º compasso | Escrevem `beats` e `pickup` (usados pelo testador) e quebram uma linha por compasso. |
 | Trecho | Recorta a parte da música; ajuda a ficar abaixo de 600 notas. |
@@ -56,9 +56,16 @@ usam o que estiver ali.
   entre C4 e B6; só notas que ainda escapem são dobradas uma a uma.
 - **Melodia solo:** YIN, quadro a quadro.
 
+**Andamento:** procura a frase que se repete na música e escolhe o BPM em
+que ela tem um número redondo de tempos (16, de preferência), usando o
+encaixe dos ataques na grade para desempatar. Fica sempre entre 85 e 170
+BPM (69 e 138 escrevem a mesma música; 138 é mais fácil de ler).
+
 As notas se **sustentam** pelo tempo inteiro: como o formato não tem
 ligadura, cada nota é ajustada para um valor único (semínima, colcheia
 pontuada…) em vez de virar duas notas iguais, que o buzzer re-atacaria.
+Folgas de até uma semicolcheia entre notas viram continuação da nota
+(legato), e só conta como nota repetida quando o volume cai e volta a subir.
 
 ### Limites
 
