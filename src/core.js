@@ -145,6 +145,229 @@ export async function analyzePitch(samples, sampleRate, opts = {}, onProgress) {
   return { frames, frameDuration: hop / sampleRate };
 }
 
+// ---------- melodia em música mixada (banda inteira) ----------
+
+/** FFT radix-2 in-place. re/im têm o mesmo tamanho (potência de 2). */
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2;
+        const tr = re[b] * cr - im[b] * ci;
+        const ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr; im[b] = im[a] - ti;
+        re[a] += tr; im[a] += ti;
+        const nr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = nr;
+      }
+    }
+  }
+}
+
+/** Energia nos 3 primeiros harmônicos de f0, janela curta (~46 ms) centrada em `center` (Goertzel). */
+function toneEnergy(samples, center, f0, sampleRate, size = 512) {
+  const start = Math.max(0, Math.floor(center - size / 2));
+  const end = Math.min(samples.length, start + size);
+  let total = 0;
+  for (let h = 1; h <= 3; h++) {
+    const w = (2 * Math.PI * f0 * h) / sampleRate;
+    const coeff = 2 * Math.cos(w);
+    let s1 = 0, s2 = 0;
+    for (let i = start; i < end; i++) {
+      const hann = 0.5 - 0.5 * Math.cos((2 * Math.PI * (i - start)) / (size - 1));
+      const s0 = samples[i] * hann + coeff * s1 - s2;
+      s2 = s1; s1 = s0;
+    }
+    total += Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)) / h;
+  }
+  return total;
+}
+
+/**
+ * Extrai a melodia principal de uma música com vários instrumentos.
+ *
+ * 1. Espectro de cada frame (janela longa para separar notas graves).
+ * 2. Para cada nota candidata, soma a energia dos seus harmônicos
+ *    ("saliência"): a voz/solo costuma ser a fonte harmônica mais forte.
+ * 3. Viterbi escolhe o caminho mais contínuo ao longo do tempo, com custo
+ *    para pular de nota e um estado de pausa para trechos sem melodia.
+ *
+ * Devolve frames no mesmo formato de analyzePitch.
+ */
+export async function analyzeMelody(samples, sampleRate, opts = {}, onProgress) {
+  const frameSize = opts.frameSize ?? 2048;
+  const hop = opts.hop ?? 256;
+  const gateDb = opts.gateDb ?? -35;
+  const minMidi = opts.minMidi ?? 43;   // G2
+  const maxMidi = opts.maxMidi ?? 88;   // E6
+  const harmonics = opts.harmonics ?? 10;
+  const voicing = opts.voicing ?? 0.3;  // fração da saliência típica para contar como melodia
+  const jumpCost = opts.jumpCost ?? 1.2;
+  const restCost = opts.restCost ?? 0.8;
+
+  const nFrames = Math.max(0, Math.floor((samples.length - frameSize) / hop) + 1);
+  const K = maxMidi - minMidi + 1;
+  const binHz = sampleRate / frameSize;
+  const nyq = frameSize / 2;
+
+  // janela de Hann
+  const win = new Float32Array(frameSize);
+  for (let i = 0; i < frameSize; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (frameSize - 1));
+
+  // para cada candidato e harmônico: faixa de bins (±40 cents)
+  const ranges = [];
+  for (let k = 0; k < K; k++) {
+    const f0 = midiToFreq(minMidi + k);
+    const list = [];
+    for (let h = 1; h <= harmonics; h++) {
+      const f = f0 * h;
+      if (f > sampleRate * 0.45) break;
+      const lo = Math.max(1, Math.floor((f * Math.pow(2, -40 / 1200)) / binHz));
+      const hi = Math.min(nyq - 1, Math.ceil((f * Math.pow(2, 40 / 1200)) / binHz));
+      list.push({ lo, hi, w: Math.pow(0.8, h - 1) });
+    }
+    ranges.push(list);
+  }
+
+  const levels = new Float32Array(nFrames);
+  const sal = new Float32Array(nFrames * K);
+  const best = new Float32Array(nFrames);
+  const re = new Float64Array(frameSize), im = new Float64Array(frameSize);
+  const mag = new Float32Array(nyq);
+  const peaks = new Float32Array(nyq);
+
+  for (let t = 0; t < nFrames; t++) {
+    const start = t * hop;
+    const frame = samples.subarray(start, start + frameSize);
+    levels[t] = rms(frame);
+
+    for (let i = 0; i < frameSize; i++) { re[i] = frame[i] * win[i]; im[i] = 0; }
+    fft(re, im);
+    for (let i = 0; i < nyq; i++) mag[i] = Math.sqrt(Math.hypot(re[i], im[i])); // compressão
+
+    // só picos espectrais contam (ruído de bateria é "espalhado", sem picos claros)
+    let mx = 0;
+    for (let i = 1; i < nyq - 1; i++) {
+      peaks[i] = mag[i] > mag[i - 1] && mag[i] >= mag[i + 1] ? mag[i] : 0;
+      if (peaks[i] > mx) mx = peaks[i];
+    }
+    const floor = mx * 0.1;
+
+    let bestS = 0;
+    for (let k = 0; k < K; k++) {
+      let s = 0, odd = 0, even = 0;
+      const rk = ranges[k];
+      for (let h = 0; h < rk.length; h++) {
+        const r = rk[h];
+        let m = 0;
+        for (let b = r.lo; b <= r.hi; b++) if (peaks[b] > m) m = peaks[b];
+        if (m > floor) {
+          s += r.w * m;
+          if (h < 6) { if (h % 2 === 0) odd += m; else even += m; }
+        }
+      }
+      // uma oitava abaixo da nota real só "acerta" os harmônicos pares;
+      // se os ímpares estão fracos, provavelmente é erro de oitava
+      if (even > 0) s *= Math.min(1, odd / (0.7 * even));
+      // exige o fundamental (ou o 2º harmônico) presente: reduz erro de oitava para baixo
+      const f1 = ranges[k][0], f2 = ranges[k][1];
+      let has = 0;
+      for (let b = f1.lo; b <= f1.hi; b++) if (peaks[b] > floor) has = 1;
+      if (!has && f2) for (let b = f2.lo; b <= f2.hi; b++) if (peaks[b] > floor) has = 0.5;
+      s *= has;
+      sal[t * K + k] = s;
+      if (s > bestS) bestS = s;
+    }
+    best[t] = bestS;
+
+    if (onProgress && t % 200 === 0) {
+      onProgress((0.9 * t) / nFrames);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  // limiares globais
+  let peak = 0;
+  for (const l of levels) if (l > peak) peak = l;
+  const gate = peak * Math.pow(10, gateDb / 20);
+  const sorted = Array.from(best).filter((x) => x > 0).sort((a, b) => a - b);
+  const ref = sorted.length ? sorted[Math.floor(sorted.length * 0.9)] : 1;
+
+  // Viterbi: estados 0..K-1 = notas, K = pausa
+  const S = K + 1;
+  const cost = new Float32Array(S);
+  const next = new Float32Array(S);
+  const back = new Uint8Array(nFrames * S);
+  const emit = (t, s) => {
+    const voiced = levels[t] > gate && best[t] > voicing * ref;
+    if (s === K) return voiced ? 1.5 + 2 * Math.min(1, best[t] / ref) : 0;
+    const v = sal[t * K + s];
+    const p = best[t] > 0 ? v / best[t] : 0;
+    return -Math.log(Math.max(p, 0.02)) + (voiced ? 0 : 2.5);
+  };
+  for (let s = 0; s < S; s++) cost[s] = emit(0, s);
+  for (let t = 1; t < nFrames; t++) {
+    // melhor nota anterior (para transições baratas de calcular)
+    for (let s = 0; s < S; s++) {
+      let bc = Infinity, bs = 0;
+      for (let p = 0; p < S; p++) {
+        let tr = 0;
+        if (p !== s) {
+          if (p === K || s === K) tr = restCost;
+          else tr = jumpCost + 0.08 * Math.abs(p - s);
+        }
+        const c = cost[p] + tr;
+        if (c < bc) { bc = c; bs = p; }
+      }
+      next[s] = bc + emit(t, s);
+      back[t * S + s] = bs;
+    }
+    let mn = Infinity;
+    for (let s = 0; s < S; s++) if (next[s] < mn) mn = next[s];
+    for (let s = 0; s < S; s++) cost[s] = next[s] - mn;
+    if (onProgress && t % 500 === 0) {
+      onProgress(0.9 + (0.1 * t) / nFrames);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  const path = new Int16Array(nFrames);
+  let s = 0;
+  for (let k = 1; k < S; k++) if (cost[k] < cost[s]) s = k;
+  for (let t = nFrames - 1; t >= 0; t--) {
+    path[t] = s;
+    s = back[t * S + s];
+  }
+
+  const frames = new Array(nFrames);
+  for (let t = 0; t < nFrames; t++) {
+    const k = path[t];
+    frames[t] = {
+      time: (t * hop + frameSize / 2) / sampleRate,
+      midi: k === K ? null : minMidi + k,
+      rms: levels[t],
+      // re-ataque medido pela energia da própria nota numa janela curta,
+      // não pelo volume do mix (a bateria enganaria)
+      onset: k === K ? 0 : toneEnergy(samples, t * hop + frameSize / 2, midiToFreq(minMidi + k), sampleRate),
+    };
+  }
+  if (onProgress) onProgress(1);
+  return { frames, frameDuration: hop / sampleRate };
+}
+
 // ---------- tempo ----------
 
 /** Estima o BPM pela autocorrelação do envelope de ataques. */
@@ -180,10 +403,10 @@ export function estimateBpm(frames, frameDuration, { min = 70, max = 180 } = {})
  */
 export function refineBpm(events, bpm, { spread = 8 } = {}) {
   if (events.length < 6) return bpm;
-  const anchor = events[0].start;
   let best = bpm, bestErr = Infinity;
   for (let b = Math.max(30, bpm - spread); b <= bpm + spread; b++) {
     const step = 60 / b / 4; // semicolcheia em segundos
+    const anchor = gridPhase(events, step);
     let err = 0;
     for (const e of events) {
       const pos = (e.start - anchor) / step;
@@ -297,6 +520,22 @@ export function fitRange(events, { transpose = 0, low = null, high = null } = {}
 
 // ---------- quantização ----------
 
+function gridPhase(events, step) {
+  let best = 0, bestErr = Infinity;
+  for (let i = 0; i < 16; i++) {
+    const phase = (i / 16) * step;
+    let err = 0;
+    for (const e of events) {
+      const pos = (e.start - phase) / step;
+      const d = pos - Math.round(pos);
+      // notas longas pesam mais: são as que a gente ouve como "o tempo"
+      err += d * d * Math.min(4, (e.end - e.start) / step);
+    }
+    if (err < bestErr) { bestErr = err; best = phase; }
+  }
+  return best;
+}
+
 /** Quebra uma duração (em unidades de fusa) em valores de nota existentes. */
 export function splitUnits(units) {
   const out = [];
@@ -309,14 +548,49 @@ export function splitUnits(units) {
   return out;
 }
 
+const SINGLE_UNITS = DURATIONS.map((d) => d.units); // decrescente
+
+/**
+ * O formato não tem ligadura: uma duração como 5 semicolcheias vira duas
+ * notas e o buzzer re-ataca no meio. Para a nota se sustentar inteira,
+ * ajusta cada nota para o valor único mais próximo (semínima, colcheia
+ * pontuada…), tirando ou dando tempo à pausa seguinte. Se não houver pausa,
+ * aceita atrasar a próxima nota em até um passo da grade.
+ */
+function sustainNotes(placed, grid) {
+  for (let i = 0; i < placed.length; i++) {
+    const p = placed[i];
+    const len = p.end - p.start;
+    if (len > 48 || SINGLE_UNITS.includes(len)) continue;
+    const up = [...SINGLE_UNITS].reverse().find((u) => u >= len);
+    const down = SINGLE_UNITS.find((u) => u <= len);
+    const next = placed[i + 1];
+    const room = next ? next.start - p.end : Infinity;
+    const grow = up - len, shrink = len - down;
+
+    if (grow <= room && grow <= shrink) {
+      p.end = p.start + up;                       // ocupa parte da pausa seguinte
+    } else if (shrink <= Math.max(grid, len / 4)) {
+      p.end = p.start + down;                     // sobra vira uma pausa curta
+    } else if (grow <= room) {
+      p.end = p.start + up;
+    } else if (next && grow <= grid && next.end - (p.start + up) >= grid) {
+      p.end = p.start + up;                       // empurra a próxima nota um pouquinho
+      next.start = p.end;
+    }
+    // senão: fica dividida (raro: notas muito longas ou muito apertadas)
+  }
+}
+
 /**
  * Converte eventos (segundos) em tokens { note, units, label } alinhados
  * a uma grade rítmica. grid = unidades por passo (1 = fusa, 2 = semicolcheia...).
  */
-export function quantize(events, bpm, { grid = 2, trimLeadingSilence = true } = {}) {
+export function quantize(events, bpm, { grid = 2, trimLeadingSilence = true, sustain = true } = {}) {
   const unitSec = 60 / bpm / 8; // semínima = 8 unidades
-  // a grade começa na primeira nota, não no início do arquivo
-  const anchor = trimLeadingSilence && events.length ? events[0].start : 0;
+  // fase da grade: a que deixa os inícios das notas mais perto das linhas
+  // (ancorar na primeira nota falha quando ela é um ruído da introdução)
+  const anchor = events.length ? gridPhase(events, unitSec * grid) : 0;
   const toUnits = (t) => Math.round((t - anchor) / unitSec / grid) * grid;
 
   const placed = [];
@@ -330,6 +604,8 @@ export function quantize(events, bpm, { grid = 2, trimLeadingSilence = true } = 
     placed.push({ midi: e.midi, start, end: en });
   }
 
+  if (sustain) sustainNotes(placed, grid);
+
   const tokens = [];
   let cursor = placed.length && trimLeadingSilence ? placed[0].start : 0;
   for (const p of placed) {
@@ -337,7 +613,10 @@ export function quantize(events, bpm, { grid = 2, trimLeadingSilence = true } = 
       for (const d of splitUnits(p.start - cursor)) tokens.push({ note: "R", units: d.units, label: d.label });
     }
     const name = midiToName(p.midi);
-    for (const d of splitUnits(p.end - p.start)) tokens.push({ note: name, units: d.units, label: d.label });
+    splitUnits(p.end - p.start).forEach((d, i) => {
+      // tie = continuação da mesma nota (o buzzer vai re-atacar aqui)
+      tokens.push({ note: name, units: d.units, label: d.label, tie: i > 0 });
+    });
     cursor = p.end;
   }
   return tokens;
@@ -349,12 +628,21 @@ function jsString(s) {
   return JSON.stringify(String(s ?? ""));
 }
 
-/** Formata as notas com uma linha por compasso (4/4). */
-export function formatNotes(tokens, { indent = "    ", unitsPerLine = 32 } = {}) {
+/**
+ * Formata as notas com uma linha por compasso.
+ * beats = tempos (semínimas) por compasso; pickup = notas antes do 1º compasso.
+ */
+export function formatNotes(tokens, { indent = "    ", beats = 4, pickup = 0 } = {}) {
+  const unitsPerLine = beats * 8;
   const lines = [];
+  let rest = tokens;
+  if (pickup > 0) {
+    lines.push(indent + tokens.slice(0, pickup).map((t) => `${t.note}:${t.label}`).join(" "));
+    rest = tokens.slice(pickup);
+  }
   let line = [];
   let acc = 0;
-  for (const t of tokens) {
+  for (const t of rest) {
     line.push(`${t.note}:${t.label}`);
     acc += t.units;
     if (acc >= unitsPerLine) {
@@ -367,13 +655,15 @@ export function formatNotes(tokens, { indent = "    ", unitsPerLine = 32 } = {})
   return lines.join("\n");
 }
 
-export function buildSongModule({ title, artist, emoji, bpm, tokens }) {
+export function buildSongModule({ title, artist, emoji, bpm, tokens, beats = 4, pickup = 0 }) {
   const out = ["module.exports = {", `  title: ${jsString(title || "Sem título")},`];
   if (artist) out.push(`  artist: ${jsString(artist)},`);
   if (emoji) out.push(`  emoji: ${jsString(emoji)},`);
   out.push(`  bpm: ${Math.round(bpm)},`);
+  if (beats !== 4) out.push(`  beats: ${beats},  // só o testador usa: compasso ${beats}/4`);
+  if (pickup > 0) out.push(`  pickup: ${pickup}, // só o testador usa: ${pickup} nota(s) antes do 1º compasso`);
   out.push("  notes: `");
-  out.push(formatNotes(tokens));
+  out.push(formatNotes(tokens, { beats, pickup }));
   out.push("  `,");
   out.push("};");
   return out.join("\n") + "\n";

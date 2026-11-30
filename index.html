@@ -45,6 +45,16 @@
             <label class="check"><input type="checkbox" id="bpmAuto" checked /> detectar</label>
           </span>
         </label>
+        <div class="row2">
+          <label>Compasso
+            <select id="beats">
+              <option value="4" selected>4/4</option>
+              <option value="3">3/4</option>
+              <option value="2">2/4</option>
+            </select>
+          </label>
+          <label>Notas antes do 1º compasso<input type="number" id="pickup" min="0" max="16" step="1" value="0" /></label>
+        </div>
         <label>Nota mais curta
           <select id="grid">
             <option value="1">Fusa (32)</option>
@@ -56,6 +66,15 @@
 
       <fieldset>
         <legend>Melodia</legend>
+        <label>Tipo de áudio
+          <select id="mode">
+            <option value="band" selected>Música com banda (voz + instrumentos)</option>
+            <option value="solo">Melodia solo (assobio, flauta, toque)</option>
+          </select>
+        </label>
+        <label id="voicingRow"><span>Pausas entre frases <output id="voicingOut">poucas</output></span>
+          <input type="range" id="voicing" min="0.1" max="0.6" step="0.05" value="0.3" />
+        </label>
         <label><span>Sensibilidade <output id="gateOut">-35 dB</output></span>
           <input type="range" id="gate" min="-60" max="-10" step="1" value="-35" />
         </label>

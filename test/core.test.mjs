@@ -123,3 +123,34 @@ test("refineBpm acerta o andamento exato", async () => {
     assert.ok(Math.abs(got - bpm) <= 1, `${start} -> ${got}`);
   }
 });
+
+test("modo banda: acha a melodia no meio de acordes, baixo e bateria", async () => {
+  const { synthBand, frameAccuracy, SR: BSR } = await import("./band.mjs");
+  const { analyzeMelody } = await import("../src/core.js");
+  const mel = "E5:4 D5:8 C5:8 D5:4 E5:4 E5:4 E5:2 D5:4 D5:4 D5:2 E5:4 G5:4 G5:2 E5:4 D5:8 C5:8 D5:4 E5:4";
+  for (const accomp of [1, 1.5]) {
+    const { audio, truth } = synthBand(mel, 110, { accomp });
+    const { frames, frameDuration } = await analyzeMelody(audio, BSR);
+    const acc = frameAccuracy(framesToEvents(frames, frameDuration), truth);
+    assert.ok(acc > 0.9, `acomp ${accomp}: ${(acc * 100).toFixed(1)}%`);
+  }
+  const { audio } = synthBand(mel, 110);
+  const { frames, frameDuration } = await analyzeMelody(audio, BSR);
+  const got = quantize(framesToEvents(frames, frameDuration), 110).map((t) => `${t.note}:${t.label}`);
+  // tirando o acorde da introdução, as notas repetidas e o ritmo têm que bater
+  assert.equal(got.filter((x) => x !== "G4:16").slice(0, 12).join(" "), mel.split(" ").slice(0, 12).join(" "));
+});
+
+test("notas sustentadas não são picotadas pela quantização", () => {
+  // 5 semicolcheias (0,625 s a 120 BPM) seguidas de pausa: vira uma nota só
+  const tokens = quantize(
+    [{ start: 0, end: 0.62, midi: 72 }, { start: 1.0, end: 1.25, midi: 74 }],
+    120,
+  );
+  const notes = tokens.filter((t) => t.note !== "R");
+  assert.equal(notes.length, 2, tokens.map((t) => `${t.note}:${t.label}`).join(" "));
+  assert.ok(!tokens.some((t) => t.tie));
+  // sem sustain, o comportamento antigo picotava
+  const old = quantize([{ start: 0, end: 0.62, midi: 72 }, { start: 1.0, end: 1.25, midi: 74 }], 120, { sustain: false });
+  assert.ok(old.some((t) => t.tie));
+});

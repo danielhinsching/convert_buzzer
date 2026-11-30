@@ -192,3 +192,4 @@ textarea {
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }
 }
+[hidden] { display: none !important; }

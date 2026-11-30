@@ -1,5 +1,5 @@
 import {
-  MAX_NOTES, analyzePitch, estimateBpm, refineBpm, framesToEvents, fitRange, quantize,
+  MAX_NOTES, analyzePitch, analyzeMelody, estimateBpm, refineBpm, framesToEvents, fitRange, quantize,
   buildSongModule, parseSongModule, parseNotes, slugify, nameToMidi, freqToMidi,
 } from "./core.js";
 
@@ -13,9 +13,10 @@ const el = {
   drop: $("drop"), file: $("file"), dropTitle: $("dropTitle"), dropHint: $("dropHint"),
   work: $("work"), video: $("video"), pasteOnly: $("pasteOnly"),
   trimStart: $("trimStart"), trimEnd: $("trimEnd"), useVideoTime: $("useVideoTime"),
-  bpm: $("bpm"), bpmAuto: $("bpmAuto"), grid: $("grid"),
+  bpm: $("bpm"), bpmAuto: $("bpmAuto"), grid: $("grid"), beats: $("beats"), pickup: $("pickup"),
   gate: $("gate"), gateOut: $("gateOut"), minNote: $("minNote"), minNoteOut: $("minNoteOut"),
   filter: $("filter"), repeats: $("repeats"),
+  mode: $("mode"), voicing: $("voicing"), voicingOut: $("voicingOut"), voicingRow: $("voicingRow"),
   transpose: $("transpose"), transposeOut: $("transposeOut"), fold: $("fold"),
   title: $("title"), artist: $("artist"), emoji: $("emoji"), songId: $("songId"), idLabel: $("idLabel"),
   status: $("status"), roll: $("roll"), count: $("count"), duration: $("duration"), range: $("range"),
@@ -111,7 +112,8 @@ async function loadFile(file) {
 // ---------- pipeline ----------
 
 function analysisKey() {
-  return [el.trimStart.value, el.trimEnd.value, el.filter.checked, el.gate.value].join("|");
+  return [el.trimStart.value, el.trimEnd.value, el.filter.checked, el.gate.value,
+    el.mode.value, el.mode.value === "band" ? el.voicing.value : ""].join("|");
 }
 
 async function renderMono(audio, start, end, filter) {
@@ -151,7 +153,9 @@ async function convert() {
     setStatus("Procurando a melodia… 0%");
     const samples = await renderMono(state.audio, start, end, el.filter.checked);
     if (run !== state.runId) return;
-    const res = await analyzePitch(samples, ANALYSIS_RATE, { gateDb: parseFloat(el.gate.value) }, (p) => {
+    const analyze = el.mode.value === "band" ? analyzeMelody : analyzePitch;
+    const opts = { gateDb: parseFloat(el.gate.value), voicing: parseFloat(el.voicing.value) };
+    const res = await analyze(samples, ANALYSIS_RATE, opts, (p) => {
       if (run === state.runId) setStatus(`Procurando a melodia… ${Math.round(p * 100)}%`);
     });
     if (run !== state.runId) return;
@@ -162,6 +166,9 @@ async function convert() {
   let events = framesToEvents(frames, frameDuration, {
     minNoteSec: parseFloat(el.minNote.value) / 1000,
     splitRepeats: el.repeats.checked,
+    // no modo banda o limiar é maior: vibrato e vazamento da bateria
+    // não podem quebrar uma nota sustentada
+    attackRatio: el.mode.value === "band" ? 3 : 2,
   });
   events = fitRange(events, {
     transpose: parseInt(el.transpose.value, 10),
@@ -197,6 +204,8 @@ async function convert() {
     emoji: el.emoji.value.trim(),
     bpm,
     tokens,
+    beats: parseInt(el.beats.value, 10),
+    pickup: clamp(parseInt(el.pickup.value, 10) || 0, 0, tokens.length),
   });
   setStatus(msg, kind);
   refreshFromText();
@@ -204,8 +213,8 @@ async function convert() {
 
 // Reanalisa só quando muda algo que afeta o sinal; o resto é instantâneo.
 const debounced = debounce(convert, 250);
-for (const input of [el.trimStart, el.trimEnd, el.filter, el.gate, el.minNote, el.repeats,
-  el.transpose, el.fold, el.grid]) {
+for (const input of [el.trimStart, el.trimEnd, el.filter, el.gate, el.minNote, el.repeats, el.mode, el.voicing,
+  el.transpose, el.fold, el.grid, el.beats, el.pickup]) {
   input.addEventListener("input", debounced);
 }
 el.bpm.addEventListener("input", () => { el.bpmAuto.checked = false; debounced(); });
@@ -220,6 +229,13 @@ el.songId.addEventListener("input", () => {
 });
 
 el.gate.addEventListener("input", () => (el.gateOut.textContent = `${el.gate.value} dB`));
+el.voicing.addEventListener("input", () => {
+  const v = parseFloat(el.voicing.value);
+  el.voicingOut.textContent = v < 0.25 ? "nenhuma" : v < 0.4 ? "poucas" : v < 0.5 ? "algumas" : "muitas";
+});
+const syncMode = () => (el.voicingRow.hidden = el.mode.value !== "band");
+el.mode.addEventListener("change", syncMode);
+syncMode();
 el.minNote.addEventListener("input", () => (el.minNoteOut.textContent = `${el.minNote.value} ms`));
 el.transpose.addEventListener("input", () => {
   const v = parseInt(el.transpose.value, 10);
