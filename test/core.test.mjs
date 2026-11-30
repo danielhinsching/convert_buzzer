@@ -1,0 +1,125 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  yin, midiToName, nameToMidi, midiToFreq, splitUnits, quantize, parseNotes,
+  analyzePitch, framesToEvents, estimateBpm, buildSongModule, parseSongModule, fitRange, slugify,
+} from "../src/core.js";
+
+const SR = 11025;
+
+/** Sintetiza uma melodia (no próprio formato) como onda com harmônicos. */
+function synth(text, bpm) {
+  const { notes } = parseNotes(text, bpm);
+  const total = notes.reduce((a, n) => a + n.seconds, 0);
+  const out = new Float32Array(Math.ceil(total * SR) + SR);
+  let t = 0;
+  for (const n of notes) {
+    const len = Math.floor(n.seconds * SR);
+    const start = Math.floor(t * SR);
+    if (n.freq) {
+      const sound = Math.floor(len * 0.9); // pequena separação entre notas
+      for (let i = 0; i < sound; i++) {
+        const ph = (2 * Math.PI * n.freq * i) / SR;
+        const env = Math.min(1, i / 40, (sound - i) / 40);
+        out[start + i] = env * (0.6 * Math.sin(ph) + 0.25 * Math.sin(2 * ph) + 0.1 * Math.sin(3 * ph));
+      }
+    }
+    t += n.seconds;
+  }
+  return out;
+}
+
+test("nomes de nota", () => {
+  assert.equal(midiToName(69), "A4");
+  assert.equal(midiToName(60), "C4");
+  assert.equal(midiToName(78), "F#5");
+  assert.equal(nameToMidi("Bb3"), nameToMidi("A#3"));
+  assert.equal(Math.round(midiToFreq(nameToMidi("A4"))), 440);
+});
+
+test("YIN acha a fundamental", () => {
+  for (const f of [196, 440, 659.25, 1046.5]) {
+    const frame = new Float32Array(1024).map((_, i) => Math.sin((2 * Math.PI * f * i) / SR));
+    const r = yin(frame, SR);
+    assert.ok(Math.abs(r.freq - f) / f < 0.01, `${f} -> ${r.freq}`);
+  }
+});
+
+test("splitUnits usa pontuadas", () => {
+  assert.deepEqual(splitUnits(12).map((d) => d.label), ["4."]);
+  assert.deepEqual(splitUnits(10).map((d) => d.label), ["4", "16"]);
+  assert.deepEqual(splitUnits(64).map((d) => d.label), ["1.", "2"]);
+});
+
+test("parseNotes aceita os dois jeitos de ponto e marca erros", () => {
+  const { notes, errors } = parseNotes("C4:4 C4:4. C4:-4 R:8 X9:4 C4:3", 120);
+  assert.equal(notes.length, 4);
+  assert.equal(notes[0].seconds, 0.5);
+  assert.equal(notes[1].seconds, 0.75);
+  assert.equal(notes[2].seconds, 0.75);
+  assert.equal(notes[3].freq, null);
+  assert.deepEqual(errors, ["X9:4", "C4:3"]);
+});
+
+test("quantize preenche pausas e alinha à grade", () => {
+  const tokens = quantize(
+    [{ start: 0.0, end: 0.24, midi: 76 }, { start: 0.51, end: 0.76, midi: 72 }],
+    120,
+  );
+  assert.deepEqual(tokens.map((t) => `${t.note}:${t.label}`), ["E5:8", "R:8", "C5:8"]);
+});
+
+test("ponta a ponta: melodia sintetizada volta igual", async () => {
+  const bpm = 120;
+  const melody = "E5:8 E5:8 R:8 E5:8 R:8 C5:8 E5:4 G5:4 R:4 G4:4 C5:4. G4:8 R:4 E4:4";
+  const audio = synth(melody, bpm);
+  const { frames, frameDuration } = await analyzePitch(audio, SR);
+  const events = framesToEvents(frames, frameDuration);
+  const tokens = quantize(events, bpm);
+  const got = tokens.map((t) => `${t.note}:${t.label}`).join(" ");
+  // a última nota pode ser encurtada pelo fim do arquivo; o resto tem que bater
+  assert.equal(got.split(" ").slice(0, -1).join(" "), melody.split(" ").slice(0, -1).join(" "));
+});
+
+test("estimateBpm chega perto do andamento", async () => {
+  const bpm = 100;
+  const melody = Array.from({ length: 32 }, (_, i) => `${["C5", "E5", "G5", "E5"][i % 4]}:4`).join(" ");
+  const { frames, frameDuration } = await analyzePitch(synth(melody, bpm), SR);
+  const est = estimateBpm(frames, frameDuration);
+  const ok = [bpm, bpm * 2, bpm / 2].some((b) => Math.abs(est - b) <= 3);
+  assert.ok(ok, `estimou ${est}`);
+});
+
+test("fitRange dobra oitavas", () => {
+  const ev = fitRange([{ midi: 40 }, { midi: 100 }], { low: 60, high: 95 });
+  assert.deepEqual(ev.map((e) => e.midi), [64, 88]);
+});
+
+test("módulo gerado é JS válido e relido certo", () => {
+  const src = buildSongModule({
+    title: 'Tema "teste"', artist: "Eu", emoji: "🎸", bpm: 128,
+    tokens: [{ note: "C5", units: 8, label: "4" }, { note: "R", units: 8, label: "4" }],
+  });
+  const mod = { exports: {} };
+  new Function("module", src)(mod);
+  assert.equal(mod.exports.title, 'Tema "teste"');
+  assert.equal(mod.exports.bpm, 128);
+  assert.equal(mod.exports.notes.trim(), "C5:4 R:4");
+  assert.deepEqual(parseSongModule(src), { bpm: 128, notes: mod.exports.notes });
+});
+
+test("slugify", () => {
+  assert.equal(slugify("Canção do Mário!"), "cancao-do-mario");
+});
+
+test("refineBpm acerta o andamento exato", async () => {
+  const { refineBpm } = await import("../src/core.js");
+  const bpm = 140;
+  const melody = "E5:8 E5:8 R:8 E5:8 R:8 C5:8 E5:4 G5:4 R:4 G4:4 R:4 C5:4. G4:8 R:4 E4:4. A4:8 R:8 B4:8";
+  const { frames, frameDuration } = await analyzePitch(synth(melody, bpm), SR);
+  const events = framesToEvents(frames, frameDuration);
+  for (const start of [136, 143]) {
+    const got = refineBpm(events, start);
+    assert.ok(Math.abs(got - bpm) <= 1, `${start} -> ${got}`);
+  }
+});

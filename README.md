@@ -1,0 +1,99 @@
+# convert_buzzer
+
+Interface web que transforma um vídeo (MP4) ou áudio em notas prontas para o
+buzzer do ESP32, no formato do Jukebox da porta (`songs/<id>.js`).
+
+Tudo roda no navegador: o arquivo não é enviado para servidor nenhum.
+
+## Usar
+
+```bash
+npm start          # serve a pasta em http://localhost:3000
+# ou qualquer servidor estático: python3 -m http.server
+```
+
+Precisa ser servido por HTTP (abrir o `index.html` direto pelo `file://`
+não carrega os módulos JS). Dá para publicar como site estático no
+GitHub Pages ou na Vercel sem build.
+
+1. Solta o MP4 na página (também aceita MOV, MP3, WAV, OGG, WEBM).
+2. Escolhe o trecho. Por padrão pega o primeiro minuto.
+3. Confere o BPM (é detectado sozinho, mas dá pra fixar).
+4. Clica em **Tocar como buzzer** para ouvir com onda quadrada, do jeito que o ESP vai tocar.
+5. **Copiar código** ou **Baixar .js** e salvar em `songs/<id>.js`.
+
+O código na caixa de texto pode ser editado; o preview e o desenho das notas
+usam o que estiver ali.
+
+### Ajustes
+
+| Ajuste | Para que serve |
+| --- | --- |
+| Trecho | Recorta a parte da música; ajuda a ficar abaixo de 600 notas. |
+| BPM / nota mais curta | Grade rítmica usada para arredondar as durações. |
+| Sensibilidade | Abaixo desse volume (relativo ao pico) vira pausa. |
+| Ignorar notas menores que | Remove "piscadas" de pitch entre notas. |
+| Focar na voz/melodia | Filtro passa-faixa (150 Hz a 2,5 kHz) antes de analisar. |
+| Separar notas repetidas | Quebra notas iguais seguidas quando o volume re-ataca. |
+| Transpor / manter entre C4 e B6 | Leva tudo para a faixa onde o buzzer soa bem. |
+
+### Limites
+
+O buzzer só toca uma nota por vez, então o conversor procura **a nota
+dominante** em cada instante (algoritmo YIN). Funciona muito bem com
+melodias limpas: assobio, flauta, piano solo, chiptune, toques de celular.
+Em música com banda inteira, o resultado costuma precisar de ajuste: use
+o filtro de melodia, recorte o trecho do refrão e edite as notas na mão.
+
+Se passar de 600 notas, a saída é cortada nas primeiras 600.
+
+## Estrutura
+
+```
+index.html      página
+style.css       visual
+src/core.js     análise e formatação (funções puras, testadas)
+src/app.js      interface: leitura do arquivo, piano roll, preview
+test/           testes com node:test
+```
+
+```bash
+npm test
+```
+
+---
+
+# Jukebox da porta
+
+Músicas tocadas no buzzer do ESP32 pelo easter egg do site
+(Konami code ↑↑↓↓←→←→BA, ou 7 toques no logo do header).
+
+## Adicionar uma música
+
+Crie `songs/<id>.js`. O nome do arquivo vira o id. Não precisa
+regravar o ESP: ele recebe só a lista de notas pronta.
+
+```js
+module.exports = {
+  title: "Nome da música",
+  artist: "Artista",   // opcional
+  emoji: "🎸",         // opcional
+  bpm: 120,
+  notes: `
+    E5:8 E5:8 R:8 E5:8 R:8 C5:8 E5:4
+  `,
+};
+```
+
+Formato de cada nota: `NOTA:DURAÇÃO`.
+
+- **Nota**: `C4`, `F#5`, `Bb3`… (A4 = 440 Hz). `R` = pausa.
+- **Duração**: `1` semibreve, `2` mínima, `4` semínima, `8` colcheia,
+  `16` semicolcheia, `32`. Com ponto (`8.` ou `-8`) dura 1,5x.
+- Máximo de 600 notas por música (limite do firmware).
+
+## Testar antes de subir
+
+Cola o conteúdo do `songs/<id>.js` na caixa de código do conversor e
+clica em **Tocar como buzzer**. Notas fora do formato aparecem em vermelho
+logo abaixo da caixa.

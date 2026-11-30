@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Conversor pro buzzer</title>
+  <meta name="description" content="Transforma um vídeo ou áudio em notas prontas para o buzzer do ESP32." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%230f5a3a%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%227%22 fill=%22%23d4ab3a%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%222.5%22 fill=%22%230f5a3a%22/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Chakra+Petch:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="top">
+    <h1>Conversor pro buzzer</h1>
+    <p>Solta um MP4 aqui e leva a melodia pronta para <code>songs/&lt;id&gt;.js</code>. Tudo roda no teu navegador; o arquivo não sai da máquina.</p>
+  </header>
+
+  <label class="drop" id="drop" tabindex="0">
+    <input type="file" id="file" accept="video/*,audio/*,.mp4,.m4a,.mp3,.wav,.ogg,.webm" hidden />
+    <span class="drop-title" id="dropTitle">Escolher vídeo ou áudio</span>
+    <span class="drop-hint" id="dropHint">MP4, MOV, MP3, WAV… arrasta pra cá ou clica.</span>
+  </label>
+  <button type="button" class="link paste-only" id="pasteOnly">Já tenho o songs/&lt;id&gt;.js e só quero testar</button>
+
+  <main class="work" id="work" hidden>
+    <aside class="panel">
+      <video id="video" controls playsinline preload="metadata"></video>
+
+      <fieldset>
+        <legend>Trecho</legend>
+        <div class="row2">
+          <label>Início (s)<input type="number" id="trimStart" min="0" step="0.1" value="0" /></label>
+          <label>Fim (s)<input type="number" id="trimEnd" min="0" step="0.1" value="0" /></label>
+        </div>
+        <button type="button" class="link" id="useVideoTime">Começar onde o vídeo está pausado</button>
+      </fieldset>
+
+      <fieldset>
+        <legend>Ritmo</legend>
+        <label>BPM
+          <span class="inline">
+            <input type="number" id="bpm" min="30" max="300" step="1" value="120" />
+            <label class="check"><input type="checkbox" id="bpmAuto" checked /> detectar</label>
+          </span>
+        </label>
+        <label>Nota mais curta
+          <select id="grid">
+            <option value="1">Fusa (32)</option>
+            <option value="2" selected>Semicolcheia (16)</option>
+            <option value="4">Colcheia (8)</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Melodia</legend>
+        <label><span>Sensibilidade <output id="gateOut">-35 dB</output></span>
+          <input type="range" id="gate" min="-60" max="-10" step="1" value="-35" />
+        </label>
+        <label><span>Ignorar notas menores que <output id="minNoteOut">60 ms</output></span>
+          <input type="range" id="minNote" min="20" max="200" step="10" value="60" />
+        </label>
+        <label class="check"><input type="checkbox" id="filter" checked /> Focar na voz/melodia (corta grave e chiado)</label>
+        <label class="check"><input type="checkbox" id="repeats" checked /> Separar notas repetidas</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Altura</legend>
+        <label><span>Transpor <output id="transposeOut">0</output> semitons</span>
+          <input type="range" id="transpose" min="-12" max="12" step="1" value="0" />
+        </label>
+        <label class="check"><input type="checkbox" id="fold" checked /> Manter entre C4 e B6 (onde o buzzer soa melhor)</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Música</legend>
+        <label>Título<input type="text" id="title" /></label>
+        <label>Artista<input type="text" id="artist" placeholder="opcional" /></label>
+        <div class="row2">
+          <label>Emoji<input type="text" id="emoji" value="🎵" maxlength="8" /></label>
+          <label>Arquivo (id)<input type="text" id="songId" /></label>
+        </div>
+      </fieldset>
+    </aside>
+
+    <section class="result">
+      <div class="status" id="status" role="status" aria-live="polite"></div>
+
+      <div class="board">
+        <canvas id="roll" height="260" aria-label="Notas detectadas, em formato de piano roll"></canvas>
+        <div class="board-meta">
+          <span id="count">0 notas</span>
+          <span id="duration"></span>
+          <span id="range"></span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="play" class="primary" disabled>Tocar como buzzer</button>
+        <button type="button" id="copy" disabled>Copiar código</button>
+        <button type="button" id="download" disabled>Baixar .js</button>
+      </div>
+
+      <label class="code-label" for="output">Código do <code>songs/<span id="idLabel">musica</span>.js</code>. Pode editar aqui e tocar de novo.</label>
+      <textarea id="output" spellcheck="false" rows="16"></textarea>
+      <p class="errors" id="parseErrors" hidden></p>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <p>Formato: <code>NOTA:DURAÇÃO</code>, com notas como C4, F#5, Bb3 (A4 = 440 Hz), R = pausa; 1, 2, 4, 8, 16, 32, com ponto (<code>8.</code>) dura 1,5×. Máximo de 600 notas.</p>
+  </footer>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
